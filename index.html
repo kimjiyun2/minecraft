@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Minecraft Clone</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            font-family: 'Courier New', monospace;
+            background: #000;
+        }
+        
+        .crosshair {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            width: 20px;
+            height: 20px;
+            transform: translate(-50%, -50%);
+            z-index: 100;
+            pointer-events: none;
+        }
+        
+        .crosshair::before,
+        .crosshair::after {
+            content: '';
+            position: absolute;
+            background: rgba(255, 255, 255, 0.8);
+        }
+        
+        .crosshair::before {
+            width: 2px;
+            height: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+        }
+        
+        .crosshair::after {
+            width: 20px;
+            height: 2px;
+            top: 50%;
+            transform: translateY(-50%);
+        }
+        
+        #blockName {
+            position: fixed;
+            top: 20px;
+            left: 20px;
+            color: white;
+            font-size: 18px;
+            font-weight: bold;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.8);
+            z-index: 100;
+            background: rgba(0,0,0,0.5);
+            padding: 10px;
+            border-radius: 5px;
+        }
+        
+        #inventory {
+            position: fixed;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            gap: 5px;
+            z-index: 100;
+        }
+        
+        .slot {
+            width: 50px;
+            height: 50px;
+            background: rgba(0,0,0,0.7);
+            border: 2px solid #555;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: white;
+            font-weight: bold;
+            font-size: 16px;
+            cursor: pointer;
+            transition: all 0.2s;
+            border-radius: 5px;
+        }
+        
+        .slot:hover {
+            background: rgba(255,255,255,0.1);
+            border-color: #888;
+        }
+        
+        .slot.selected {
+            border-color: #fff;
+            background: rgba(255,255,255,0.2);
+            box-shadow: 0 0 10px rgba(255,255,255,0.5);
+        }
+        
+        #instructions {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            color: white;
+            font-size: 14px;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.8);
+            z-index: 100;
+            background: rgba(0,0,0,0.5);
+            padding: 10px;
+            border-radius: 5px;
+            max-width: 200px;
+        }
+    </style>
+</head>
+<body>
+    <div id="instructions">
+        Click to play<br>
+        WASD: Move<br>
+        Shift: Run<br>
+        Space: Jump<br>
+        Mouse: Look<br>
+        Left Click: Place<br>
+        Right Click: Remove<br>
+        1,2,3: Select block
+    </div>
+
+    <script type="module">
+        // ===== Three.js 안전한 버전 사용 =====
+        import * as THREE from 'https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.module.min.js';
+
+        // ===== Noise Class =====
+        class Noise {
+            constructor(seed = 0) {
+                this.p = new Uint8Array(512);
+                let s = seed | 0;
+                const perm = new Uint8Array(256);
+                for (let i = 0; i < 256; i++) {
+                    s = (s * 16807) % 2147483647;
+                    perm[i] = s & 255;
+                }
+                for (let i = 0; i < 512; i++) this.p[i] = perm[i & 255];
+            }
+            
+            fade(t) { return t * t * t * (t * (t * 6 - 15) + 10); }
+            lerp(t, a, b) { return a + t * (b - a); }
+            
+            grad(hash, x, y) {
+                const h = hash & 3;
+                const u = h < 2 ? x : y;
+                const v = h < 2 ? y : x;
+                return ((h & 1) ? -u : u) + ((h & 2) ? -v : v);
+            }
+            
+            perlin2(x, y) {
+                const X = Math.floor(x) & 255;
+                const Y = Math.floor(y) & 255;
+                x -= Math.floor(x);
+                y -= Math.floor(y);
+                const u = this.fade(x);
+                const v = this.fade(y);
+                const aa = this.p[X + this.p[Y]];
+                const ab = this.p[X + this.p[Y + 1]];
+                const ba = this.p[X + 1 + this.p[Y]];
+                const bb = this.p[X + 1 + this.p[Y + 1]];
+                const x1 = this.lerp(u, this.grad(aa, x, y), this.grad(ba, x - 1, y));
+                const x2 = this.lerp(u, this.grad(ab, x, y - 1), this.grad(bb, x - 1, y - 1));
+                return this.lerp(v, x1, x2);
+            }
+        }
+
+        // ===== PointerLockControls 직접 구현 =====
+        class SimplePointerLockControls {
+            constructor(camera, domElement) {
+                this.camera = camera;
+                this.domElement = domElement;
+                this.isLocked = false;
+                this.euler = new THREE.Euler(0, 0, 0, 'YXZ');
+                this.vec = new THREE.Vector3();
+                
+                this.onMouseMove = this.onMouseMove.bind(this);
+                this.onPointerlockChange = this.onPointerlockChange.bind(this);
+                
+                document.addEventListener('pointerlockchange', this.onPointerlockChange);
+                document.addEventListener('pointerlockerror', this.onPointerlockChange);
+            }
+            
+            onMouseMove(e) {
+                if (!this.isLocked) return;
+                
+                const movementX = e.movementX || 0;
+                const movementY = e.movementY || 0;
+                
+                this.euler.setFromQuaternion(this.camera.quaternion);
+                this.euler.y -= movementX * 0.002;
+                this.euler.x -= movementY * 0.002;
+                this.euler.x = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, this.euler.x));
+                this.camera.quaternion.setFromEuler(this.euler);
+            }
+            
+            onPointerlockChange() {
+                this.isLocked = document.pointerLockElement === this.domElement;
+                if (this.isLocked) {
+                    document.addEventListener('mousemove', this.onMouseMove);
+                } else {
+                    document.removeEventListener('mousemove', this.onMouseMove);
+                }
+            }
+            
+            lock() {
+                this.domElement.requestPointerLock();
+            }
+            
+            getObject() {
+                return this.camera;
+            }
+            
+            moveRight(distance) {
+                this.vec.setFromMatrixColumn(this.camera.matrix, 0);
+                this.camera.position.addScaledVector(this.vec, distance);
+            }
+            
+            moveForward(distance) {
+                this.vec.setFromMatrixColumn(this.camera.matrix, 0);
+                this.vec.crossVectors(this.camera.up, this.vec);
+                this.camera.position.addScaledVector(this.vec, distance);
+            }
+        }
+
+        // ===== Scene & Camera =====
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87ceeb);
+
+        const camera = new THREE.PerspectiveCamera(
+            75,
+            window.innerWidth / window.innerHeight,
+            0.1,
+            1000
+        );
+        
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        // ===== Lighting =====
+        scene.add(new THREE.AmbientLight(0x404040, 0.6));
+        
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        dirLight.position.set(50, 100, 50);
+        scene.add(dirLight);
+
+        // ===== UI Elements =====
+        const cross = document.createElement('div');
+        cross.className = 'crosshair';
+        document.body.appendChild(cross);
+
+        const blockNameEl = document.createElement('div');
+        blockNameEl.id = 'blockName';
+        blockNameEl.textContent = 'Grass';
+        document.body.appendChild(blockNameEl);
+
+        const inventoryEl = document.createElement('div');
+        inventoryEl.id = 'inventory';
+        document.body.appendChild(inventoryEl);
+
+        // ===== Controls =====
+        const controls = new SimplePointerLockControls(camera, renderer.domElement);
+        
+        renderer.domElement.addEventListener('click', () => {
+            if (!controls.isLocked) {
+                controls.lock();
+                document.getElementById('instructions').style.display = 'none';
+            }
+        });
+
+        // ===== Block Materials =====
+        const TERRAIN_SIZE = 32;
+        const MAX_HEIGHT = 8;
+        const BLOCK_SIZE = 1;
+
+        const materials = [
+            new THREE.MeshLambertMaterial({ color: 0x4CAF50 }), // 잔디
+            new THREE.MeshLambertMaterial({ color: 0x8B4513 }), // 흙
+            new THREE.MeshLambertMaterial({ color: 0x696969 })  // 돌
+        ];
+
+        const blockNames = ['Grass', 'Dirt', 'Stone'];
+        let currentBlockIndex = 0;
+
+        function selectBlock(i) {
+            currentBlockIndex = THREE.MathUtils.clamp(i, 0, materials.length - 1);
+            blockNameEl.textContent = blockNames[currentBlockIndex];
+            document.querySelectorAll('.slot').forEach((slot, j) => {
+                slot.classList.toggle('selected', j === currentBlockIndex);
+            });
+        }
+
+        // ===== Create Inventory UI =====
+        blockNames.forEach((name, i) => {
+            const slot = document.createElement('div');
+            slot.className = 'slot';
+            slot.textContent = name[0]; // 첫 글자
+            if (i === 0) slot.classList.add('selected');
+            slot.addEventListener('click', () => selectBlock(i));
+            inventoryEl.appendChild(slot);
+        });
+
+        // ===== Blocks Management =====
+        const blocksGroup = new THREE.Group();
+        scene.add(blocksGroup);
+        const blockMap = new Map();
+
+        function posKey(x, y, z) { return `${x},${y},${z}`; }
+
+        function addBlock(x, y, z, matIndex = 0) {
+            const key = posKey(x, y, z);
+            if (blockMap.has(key)) return;
+
+            const geometry = new THREE.BoxGeometry(BLOCK_SIZE, BLOCK_SIZE, BLOCK_SIZE);
+            const mesh = new THREE.Mesh(geometry, materials[matIndex]);
+            mesh.position.set(x + 0.5, y + 0.5, z + 0.5);
+            mesh.userData.grid = { x, y, z };
+            
+            blocksGroup.add(mesh);
+            blockMap.set(key, mesh);
+        }
+
+        function removeBlockAtGrid(x, y, z) {
+            const key = posKey(x, y, z);
+            const mesh = blockMap.get(key);
+            if (!mesh) return;
+            
+            blocksGroup.remove(mesh);
+            mesh.geometry.dispose();
+            blockMap.delete(key);
+        }
+
+        // ===== Terrain Generation with Perlin Noise =====
+        const noise = new Noise(12345);
+        
+        function generateTerrain() {
+            console.log('Starting terrain generation...');
+            
+            for (let x = -TERRAIN_SIZE; x < TERRAIN_SIZE; x++) {
+                for (let z = -TERRAIN_SIZE; z < TERRAIN_SIZE; z++) {
+                    // Perlin noise로 높이 계산
+                    let height = noise.perlin2(x * 0.05, z * 0.05) * 4;
+                    height += noise.perlin2(x * 0.1, z * 0.1) * 2;
+                    height = Math.floor(height + MAX_HEIGHT / 2);
+                    height = Math.max(1, Math.min(MAX_HEIGHT, height));
+                    
+                    // 블록 생성
+                    for (let h = 0; h <= height; h++) {
+                        let blockType;
+                        if (h === height) {
+                            blockType = 0; // 잔디 (표면)
+                        } else if (h >= height - 2) {
+                            blockType = 1; // 흙
+                        } else {
+                            blockType = 2; // 돌
+                        }
+                        addBlock(x, h, z, blockType);
+                    }
+                }
+            }
+            console.log('Terrain generation complete!');
+        }
+
+        // ===== Player Setup =====
+        camera.position.set(0, MAX_HEIGHT + 5, 0);
+
+        // ===== Movement System =====
+        const move = { forward: false, backward: false, left: false, right: false, run: false };
+        let canJump = false;
+        const velocity = new THREE.Vector3();
+        const direction = new THREE.Vector3();
+        const GRAVITY = 20;
+        const JUMP_FORCE = 10;
+        const WALK_SPEED = 10;
+        const RUN_MULT = 1.7;
+
+        function onKeyDown(e) {
+            switch (e.code) {
+                case 'ArrowUp': case 'KeyW': move.forward = true; break;
+                case 'ArrowDown': case 'KeyS': move.backward = true; break;
+                case 'ArrowLeft': case 'KeyA': move.left = true; break;
+                case 'ArrowRight': case 'KeyD': move.right = true; break;
+                case 'ShiftLeft': case 'ShiftRight': move.run = true; break;
+                case 'Space':
+                    e.preventDefault();
+                    if (canJump) {
+                        velocity.y = JUMP_FORCE;
+                        canJump = false;
+                    }
+                    break;
+                case 'Digit1': selectBlock(0); break;
+                case 'Digit2': selectBlock(1); break;
+                case 'Digit3': selectBlock(2); break;
+            }
+        }
+
+        function onKeyUp(e) {
+            switch (e.code) {
+                case 'ArrowUp': case 'KeyW': move.forward = false; break;
+                case 'ArrowDown': case 'KeyS': move.backward = false; break;
+                case 'ArrowLeft': case 'KeyA': move.left = false; break;
+                case 'ArrowRight': case 'KeyD': move.right = false; break;
+                case 'ShiftLeft': case 'ShiftRight': move.run = false; break;
+            }
+        }
+
+        document.addEventListener('keydown', onKeyDown);
+        document.addEventListener('keyup', onKeyUp);
+
+        // ===== Collision Detection =====
+        const raycaster = new THREE.Raycaster();
+
+        function playerGroundCollision() {
+            const playerPos = camera.position;
+            raycaster.set(playerPos, new THREE.Vector3(0, -1, 0));
+
+            const intersects = raycaster.intersectObjects(blocksGroup.children, false);
+            if (intersects.length > 0) {
+                const dist = intersects[0].distance;
+                if (dist < 1.8) {
+                    velocity.y = Math.max(0, velocity.y);
+                    playerPos.y = intersects[0].point.y + 1.8;
+                    canJump = true;
+                }
+            }
+        }
+
+        // ===== Block Interaction =====
+        window.addEventListener('mousedown', (e) => {
+            if (!controls.isLocked) return;
+            if (e.button === 0) placeBlockByRay(); // 좌클릭
+        });
+
+        window.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            if (!controls.isLocked) return false;
+            removeBlockByRay(); // 우클릭
+            return false;
+        });
+
+        function placeBlockByRay() {
+            raycaster.setFromCamera({ x: 0, y: 0 }, camera);
+            const hits = raycaster.intersectObjects([...blocksGroup.children], false);
+            if (hits.length === 0) return;
+            
+            const hit = hits[0];
+            const normal = hit.face?.normal.clone() || new THREE.Vector3(0, 1, 0);
+            const target = hit.point.clone().addScaledVector(normal, 0.01);
+            
+            const gx = Math.floor(target.x);
+            const gy = Math.floor(target.y);
+            const gz = Math.floor(target.z);
+            
+            // 플레이어와 겹치지 않는지 확인
+            const playerPos = camera.position;
+            const blockCenter = new THREE.Vector3(gx + 0.5, gy + 0.5, gz + 0.5);
+            if (playerPos.distanceTo(blockCenter) > 1.5) {
+                addBlock(gx, gy, gz, currentBlockIndex);
+            }
+        }
+
+        function removeBlockByRay() {
+            raycaster.setFromCamera({ x: 0, y: 0 }, camera);
+            const hits = raycaster.intersectObjects(blocksGroup.children, false);
+            if (hits.length === 0) return;
+            
+            const mesh = hits[0].object;
+            const { x, y, z } = mesh.userData.grid;
+            removeBlockAtGrid(x, y, z);
+        }
+
+        // ===== Animation Loop =====
+        const clock = new THREE.Clock();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const dt = Math.min(clock.getDelta(), 0.05);
+
+            // 중력 적용
+            velocity.y -= GRAVITY * dt;
+
+            // 이동 방향 계산
+            direction.set(0, 0, 0);
+            if (move.forward) direction.z -= 1;
+            if (move.backward) direction.z += 1;
+            if (move.left) direction.x -= 1;
+            if (move.right) direction.x += 1;
+            direction.normalize();
+
+            let speed = WALK_SPEED * (move.run ? RUN_MULT : 1);
+
+            if (controls.isLocked) {
+                const angle = camera.rotation.y;
+                const sin = Math.sin(angle), cos = Math.cos(angle);
+                const dx = direction.x * cos - direction.z * sin;
+                const dz = direction.x * sin + direction.z * cos;
+
+                velocity.x = dx * speed;
+                velocity.z = dz * speed;
+                
+                controls.moveRight(velocity.x * dt);
+                controls.moveForward(-velocity.z * dt);
+
+                camera.position.y += velocity.y * dt;
+                playerGroundCollision();
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        // ===== Window Resize =====
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // ===== Initialize Game =====
+        console.log('Initializing game...');
+        
+        // 먼저 몇 개의 테스트 블록을 생성
+        addBlock(0, 0, 0, 0);
+        addBlock(1, 0, 0, 1);
+        addBlock(2, 0, 0, 2);
+        addBlock(0, 1, 0, 0);
+        
+        // 지형 생성
+        generateTerrain();
+        
+        console.log('Game initialized!');
+        animate();
+    </script>
+</body>
+</html>
